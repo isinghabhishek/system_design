@@ -1,0 +1,34 @@
+# Fraud ML Pipeline — Python dependencies
+# Pin exact versions for reproducible builds
+
+apache-flink==1.19.0
+pyflink==1.19.0
+
+# ML
+xgboost==2.0.3
+scikit-learn==1.4.2
+numpy==1.26.4
+pandas==2.2.1
+
+# Kafka
+kafka-python==2.0.2
+confluent-kafka==2.3.0
+fastavro==1.9.4           # Avro serialization for Kafka messages
+
+# Feature store / Redis
+redis==5.0.3
+hiredis==2.3.2
+
+# Model management
+mlflow==2.11.3
+boto3==1.34.69            # S3 for model artifacts
+
+# Observability
+opentelemetry-api==1.24.0
+opentelemetry-sdk==1.24.0
+opentelemetry-exporter-otlp==1.24.0
+prometheus-client==0.20.0
+
+# Utilities
+python-dotenv==1.0.1
+pydantic==2.6.4
