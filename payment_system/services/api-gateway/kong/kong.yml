@@ -1,0 +1,118 @@
+# Kong declarative configuration (DB-less mode)
+# Deploy via: KONG_DECLARATIVE_CONFIG=/kong/kong.yml
+
+_format_version: "3.0"
+_transform: true
+
+# ── Services (upstream gRPC/HTTP endpoints) ───────────────────────────────────
+services:
+  - name: payment-orchestrator
+    url: grpc://payment-orchestrator:9001
+    protocol: grpc
+
+  - name: account-service
+    url: grpc://account:9003
+    protocol: grpc
+
+# ── Routes ────────────────────────────────────────────────────────────────────
+routes:
+  # POST /v1/payments → Payment Orchestrator
+  - name: initiate-payment
+    service: payment-orchestrator
+    paths:
+      - /v1/payments
+    methods:
+      - POST
+    strip_path: false
+
+  # GET /v1/payments/:id → Payment Orchestrator
+  - name: get-payment
+    service: payment-orchestrator
+    paths:
+      - ~/v1/payments/(?<payment_id>[^/]+)$
+    methods:
+      - GET
+    strip_path: false
+
+  # POST /v1/payments/:id/reverse
+  - name: reverse-payment
+    service: payment-orchestrator
+    paths:
+      - ~/v1/payments/(?<payment_id>[^/]+)/reverse$
+    methods:
+      - POST
+    strip_path: false
+
+  # POST /v1/payments/:id/refund
+  - name: refund-payment
+    service: payment-orchestrator
+    paths:
+      - ~/v1/payments/(?<payment_id>[^/]+)/refund$
+    methods:
+      - POST
+    strip_path: false
+
+  # GET /v1/accounts/:id/balance → Account Service
+  - name: get-balance
+    service: account-service
+    paths:
+      - ~/v1/accounts/(?<account_id>[^/]+)/balance$
+    methods:
+      - GET
+    strip_path: false
+
+  # GET /v1/accounts/:id/transactions
+  - name: get-transactions
+    service: account-service
+    paths:
+      - ~/v1/accounts/(?<account_id>[^/]+)/transactions$
+    methods:
+      - GET
+    strip_path: false
+
+# ── Plugins (applied globally) ────────────────────────────────────────────────
+plugins:
+
+  # Unique request ID injected into every request as X-Trace-ID
+  - name: correlation-id
+    config:
+      header_name: X-Trace-ID
+      generator: uuid#counter
+      echo_downstream: true
+
+  # Rate limiting: 10,000 requests/minute per consumer
+  - name: rate-limiting
+    config:
+      minute: 10000
+      policy: redis
+      redis_host: redis-node-1
+      redis_port: 7001
+      fault_tolerant: true   # if Redis is down, allow requests (fail-open)
+
+  # Request size limit: 64KB max to prevent large payload attacks
+  - name: request-size-limiting
+    config:
+      allowed_payload_size: 64
+
+  # CORS — tighten to specific origins in production
+  - name: cors
+    config:
+      origins:
+        - "*"
+      methods:
+        - GET
+        - POST
+        - OPTIONS
+      headers:
+        - Authorization
+        - Content-Type
+        - Idempotency-Key
+        - X-Trace-ID
+      max_age: 3600
+
+  # Prometheus metrics for Kong itself
+  - name: prometheus
+    config:
+      status_code_metrics: true
+      latency_metrics: true
+      per_consumer: true
