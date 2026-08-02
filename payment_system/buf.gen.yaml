@@ -1,0 +1,22 @@
+version: v2
+
+plugins:
+  # Go protobuf stubs
+  - remote: buf.build/protocolbuffers/go
+    out: gen/go
+    opt:
+      - paths=source_relative
+
+  # gRPC Go stubs
+  - remote: buf.build/grpc/go
+    out: gen/go
+    opt:
+      - paths=source_relative
+
+  # Python stubs (for fraud ML pipeline and reconciliation)
+  - remote: buf.build/protocolbuffers/python
+    out: gen/python
+
+  # gRPC Python stubs
+  - remote: buf.build/grpc/python
+    out: gen/python

@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package payments.common.v1;
+
+option go_package = "github.com/payments/proto/common/v1;commonv1";
+
+// Money represents a monetary amount in a specific currency.
+// Uses units + nanos pattern (same as Google's money.proto) to avoid floating-point representation.
+//
+// Examples:
+//   $12.50 USD  → { currency_code: "USD", units: 12, nanos: 500000000 }
+//   $0.01 USD   → { currency_code: "USD", units: 0,  nanos: 10000000 }
+//   -$5.00 USD  → { currency_code: "USD", units: -5, nanos: 0 }  (refund/reversal)
+message Money {
+  // ISO 4217 currency code (e.g. "USD", "EUR", "GBP").
+  string currency_code = 1;
+
+  // Whole units of the currency. Negative for debits/refunds.
+  int64 units = 2;
+
+  // Nano-units (billionths) of the currency. Must be in range [-999_999_999, 999_999_999].
+  // Must have the same sign as units, or be zero.
+  int32 nanos = 3;
+}
