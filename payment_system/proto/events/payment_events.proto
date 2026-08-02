@@ -1,0 +1,83 @@
+syntax = "proto3";
+
+package payments.events.v1;
+
+import "google/protobuf/timestamp.proto";
+import "proto/common/money.proto";
+
+option go_package = "github.com/payments/proto/events/v1;eventsv1";
+
+// PaymentStatus mirrors the saga state machine.
+enum PaymentStatus {
+  PAYMENT_STATUS_UNSPECIFIED = 0;
+  INITIATED                  = 1;
+  AUTHORIZED                 = 2;
+  FUNDS_RESERVED             = 3;
+  SETTLING                   = 4;
+  SETTLED                    = 5;
+  FAILED                     = 6;
+  DECLINED                   = 7;
+  REVERSED                   = 8;
+  REFUNDED                   = 9;
+}
+
+// PaymentInitiated is published when a payment enters the saga.
+// Kafka topic: payments.initiated
+// Partition key: source_account_id
+message PaymentInitiated {
+  string                    event_id         = 1;
+  string                    payment_id       = 2;
+  string                    idempotency_key  = 3;
+  string                    source_account_id = 4;
+  string                    dest_account_id  = 5;
+  payments.common.v1.Money  amount           = 6;
+  string                    payment_type     = 7;
+  google.protobuf.Timestamp initiated_at     = 8;
+  string                    trace_id         = 9;
+  map<string, string>        metadata         = 10;
+}
+
+// PaymentSettled is published when both ledger entries are committed.
+// Kafka topic: payments.settled
+// Partition key: source_account_id
+message PaymentSettled {
+  string                    event_id         = 1;
+  string                    payment_id       = 2;
+  string                    source_account_id = 3;
+  string                    dest_account_id  = 4;
+  payments.common.v1.Money  amount           = 5;
+  string                    debit_entry_id   = 6;
+  string                    credit_entry_id  = 7;
+  google.protobuf.Timestamp settled_at       = 8;
+  float                     risk_score       = 9;
+  string                    trace_id         = 10;
+}
+
+// PaymentFailed is published when the saga terminates without completing settlement.
+// Kafka topic: payments.failed
+// Partition key: payment_id
+message PaymentFailed {
+  string                    event_id         = 1;
+  string                    payment_id       = 2;
+  string                    source_account_id = 3;
+  string                    failure_reason   = 4;
+  string                    failure_code     = 5;
+  string                    failed_at_stage  = 6;
+  google.protobuf.Timestamp failed_at        = 7;
+  string                    trace_id         = 8;
+}
+
+// PaymentReversed is published when a settled payment is reversed.
+// Kafka topic: payments.reversed
+// Partition key: original_payment_id
+message PaymentReversed {
+  string                    event_id              = 1;
+  string                    reversal_payment_id   = 2;
+  string                    original_payment_id   = 3;
+  string                    source_account_id     = 4;
+  string                    dest_account_id       = 5;
+  payments.common.v1.Money  amount                = 6;
+  google.protobuf.Timestamp reversed_at           = 7;
+  string                    reason                = 8;
+  string                    trace_id              = 9;
+}

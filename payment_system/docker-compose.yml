@@ -1,0 +1,356 @@
+version: "3.9"
+
+# ── Networks ───────────────────────────────────────────────────────────────────
+networks:
+  payments-net:
+    driver: bridge
+
+# ── Volumes ────────────────────────────────────────────────────────────────────
+volumes:
+  cockroachdb-data:
+  prometheus-data:
+  grafana-data:
+
+services:
+
+  # ── CockroachDB ─────────────────────────────────────────────────────────────
+  cockroachdb:
+    image: cockroachdb/cockroach:v23.2.0
+    command: start-single-node --insecure --advertise-addr=cockroachdb
+    ports:
+      - "26257:26257"   # SQL wire protocol
+      - "8080:8080"     # Admin UI
+    volumes:
+      - cockroachdb-data:/cockroach/cockroach-data
+    networks:
+      - payments-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health?ready=1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # DB migration runner (runs once then exits)
+  migrate:
+    image: migrate/migrate:v4.17.0
+    volumes:
+      - ./services/ledger/migrations:/migrations
+    networks:
+      - payments-net
+    depends_on:
+      cockroachdb:
+        condition: service_healthy
+
+  # ── Redis Cluster (3-node minimal) ──────────────────────────────────────────
+  redis-node-1:
+    image: redis:7.2-alpine
+    command: >
+      redis-server
+      --port 7001
+      --cluster-enabled yes
+      --cluster-config-file nodes.conf
+      --cluster-node-timeout 5000
+      --appendonly yes
+    ports:
+      - "7001:7001"
+    networks:
+      - payments-net
+
+  redis-node-2:
+    image: redis:7.2-alpine
+    command: >
+      redis-server
+      --port 7002
+      --cluster-enabled yes
+      --cluster-config-file nodes.conf
+      --cluster-node-timeout 5000
+      --appendonly yes
+    ports:
+      - "7002:7002"
+    networks:
+      - payments-net
+
+  redis-node-3:
+    image: redis:7.2-alpine
+    command: >
+      redis-server
+      --port 7003
+      --cluster-enabled yes
+      --cluster-config-file nodes.conf
+      --cluster-node-timeout 5000
+      --appendonly yes
+    ports:
+      - "7003:7003"
+    networks:
+      - payments-net
+
+  # Initialize Redis Cluster (runs once)
+  redis-cluster-init:
+    image: redis:7.2-alpine
+    command: >
+      sh -c "
+        sleep 5 &&
+        redis-cli --cluster create
+          redis-node-1:7001
+          redis-node-2:7002
+          redis-node-3:7003
+          --cluster-replicas 0 --cluster-yes
+      "
+    networks:
+      - payments-net
+    depends_on:
+      - redis-node-1
+      - redis-node-2
+      - redis-node-3
+
+  # ── Kafka (KRaft mode — no ZooKeeper) ───────────────────────────────────────
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    ports:
+      - "9092:9092"
+      - "9101:9101"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_LISTENERS: PLAINTEXT://kafka:29092,CONTROLLER://kafka:29093,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qg
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_NUM_PARTITIONS: 16
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 1
+    networks:
+      - payments-net
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  # Schema Registry
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.6.0
+    ports:
+      - "8081:8081"
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: kafka:29092
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+    networks:
+      - payments-net
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # Kafka topic initializer
+  kafka-init:
+    image: confluentinc/cp-kafka:7.6.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - payments-net
+    command: >
+      bash -c "
+        kafka-topics --create --if-not-exists --bootstrap-server kafka:29092 --partitions 16 --replication-factor 1 --topic payments.initiated &&
+        kafka-topics --create --if-not-exists --bootstrap-server kafka:29092 --partitions 16 --replication-factor 1 --topic payments.authorized &&
+        kafka-topics --create --if-not-exists --bootstrap-server kafka:29092 --partitions 16 --replication-factor 1 --topic payments.settled &&
+        kafka-topics --create --if-not-exists --bootstrap-server kafka:29092 --partitions 16 --replication-factor 1 --topic payments.failed &&
+        kafka-topics --create --if-not-exists --bootstrap-server kafka:29092 --partitions 16 --replication-factor 1 --topic payments.reversed &&
+        kafka-topics --create --if-not-exists --bootstrap-server kafka:29092 --partitions 16 --replication-factor 1 --topic ledger.entries &&
+        kafka-topics --create --if-not-exists --bootstrap-server kafka:29092 --partitions 16 --replication-factor 1 --topic fraud.risk_scores &&
+        kafka-topics --create --if-not-exists --bootstrap-server kafka:29092 --partitions 16 --replication-factor 1 --topic notifications.outbox &&
+        kafka-topics --create --if-not-exists --bootstrap-server kafka:29092 --partitions 4  --replication-factor 1 --topic notifications.dlq
+        echo 'Kafka topics created.'
+      "
+
+  # Kafka UI
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    ports:
+      - "8090:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+      KAFKA_CLUSTERS_0_SCHEMAREGISTRY: http://schema-registry:8081
+    networks:
+      - payments-net
+    depends_on:
+      - kafka
+      - schema-registry
+
+  # ── Observability ────────────────────────────────────────────────────────────
+  jaeger:
+    image: jaegertracing/all-in-one:1.55
+    ports:
+      - "16686:16686"   # Jaeger UI
+      - "4317:4317"     # OTLP gRPC
+      - "4318:4318"     # OTLP HTTP
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    networks:
+      - payments-net
+
+  prometheus:
+    image: prom/prometheus:v2.50.0
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./infra/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    networks:
+      - payments-net
+
+  grafana:
+    image: grafana/grafana:10.3.0
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+    networks:
+      - payments-net
+    depends_on:
+      - prometheus
+
+  # ── API Gateway (Kong) ───────────────────────────────────────────────────────
+  kong:
+    image: kong:3.6
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /kong/kong.yml
+      KONG_PROXY_LISTEN: 0.0.0.0:8000
+      KONG_ADMIN_LISTEN: 0.0.0.0:8001
+      KONG_LOG_LEVEL: info
+    ports:
+      - "8000:8000"   # Proxy
+      - "8001:8001"   # Admin API (internal only in prod)
+    volumes:
+      - ./services/api-gateway/kong/kong.yml:/kong/kong.yml:ro
+    networks:
+      - payments-net
+
+  # ── Application Services ─────────────────────────────────────────────────────
+  payment-orchestrator:
+    build: ./services/payment-orchestrator
+    ports:
+      - "9001:9001"   # gRPC
+      - "9101:9101"   # metrics
+    environment:
+      GRPC_PORT: "9001"
+      METRICS_PORT: "9101"
+      LEDGER_ADDR: "ledger:9002"
+      ACCOUNT_ADDR: "account:9003"
+      FRAUD_ADDR: "fraud-rules:9004"
+      IDEMPOTENCY_ADDR: "idempotency:9005"
+      DB_DSN: "postgresql://root@cockroachdb:26257/payments?sslmode=disable"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4317"
+    networks:
+      - payments-net
+    depends_on:
+      - cockroachdb
+      - kafka
+      - redis-node-1
+
+  ledger:
+    build: ./services/ledger
+    ports:
+      - "9002:9002"
+      - "9102:9102"
+    environment:
+      GRPC_PORT: "9002"
+      METRICS_PORT: "9102"
+      DB_DSN: "postgresql://root@cockroachdb:26257/payments?sslmode=disable"
+      KAFKA_BROKERS: "kafka:29092"
+      REDIS_ADDRS: "redis-node-1:7001,redis-node-2:7002,redis-node-3:7003"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4317"
+    networks:
+      - payments-net
+    depends_on:
+      - cockroachdb
+      - kafka
+
+  account:
+    build: ./services/account
+    ports:
+      - "9003:9003"
+      - "9103:9103"
+    environment:
+      GRPC_PORT: "9003"
+      METRICS_PORT: "9103"
+      DB_DSN: "postgresql://root@cockroachdb:26257/payments?sslmode=disable"
+      REDIS_ADDRS: "redis-node-1:7001,redis-node-2:7002,redis-node-3:7003"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4317"
+    networks:
+      - payments-net
+    depends_on:
+      - cockroachdb
+
+  idempotency:
+    build: ./services/idempotency
+    ports:
+      - "9005:9005"
+      - "9105:9105"
+    environment:
+      GRPC_PORT: "9005"
+      METRICS_PORT: "9105"
+      REDIS_ADDRS: "redis-node-1:7001,redis-node-2:7002,redis-node-3:7003"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4317"
+    networks:
+      - payments-net
+    depends_on:
+      - redis-node-1
+
+  fraud-rules:
+    build: ./services/fraud/rules-engine
+    ports:
+      - "9004:9004"
+      - "9104:9104"
+    environment:
+      GRPC_PORT: "9004"
+      METRICS_PORT: "9104"
+      REDIS_ADDRS: "redis-node-1:7001,redis-node-2:7002,redis-node-3:7003"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4317"
+    networks:
+      - payments-net
+    depends_on:
+      - redis-node-1
+
+  notification:
+    build: ./services/notification
+    ports:
+      - "9006:9006"
+      - "9106:9106"
+    environment:
+      HTTP_PORT: "9006"
+      METRICS_PORT: "9106"
+      KAFKA_BROKERS: "kafka:29092"
+      REDIS_ADDRS: "redis-node-1:7001,redis-node-2:7002,redis-node-3:7003"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4317"
+    networks:
+      - payments-net
+    depends_on:
+      - kafka
+
+  settlement:
+    build: ./services/settlement
+    ports:
+      - "9007:9007"
+      - "9107:9107"
+    environment:
+      HTTP_PORT: "9007"
+      METRICS_PORT: "9107"
+      KAFKA_BROKERS: "kafka:29092"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4317"
+    networks:
+      - payments-net
+    depends_on:
+      - kafka

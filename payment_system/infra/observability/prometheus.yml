@@ -1,0 +1,53 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    environment: local
+    system: payments
+
+# ── Alerting ──────────────────────────────────────────────────────────────────
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: []   # add alertmanager address in staging/prod
+
+# ── Scrape configs ────────────────────────────────────────────────────────────
+scrape_configs:
+
+  - job_name: payment-orchestrator
+    static_configs:
+      - targets: ['payment-orchestrator:9101']
+    metrics_path: /metrics
+
+  - job_name: ledger
+    static_configs:
+      - targets: ['ledger:9102']
+
+  - job_name: account
+    static_configs:
+      - targets: ['account:9103']
+
+  - job_name: fraud-rules
+    static_configs:
+      - targets: ['fraud-rules:9104']
+
+  - job_name: idempotency
+    static_configs:
+      - targets: ['idempotency:9105']
+
+  - job_name: notification
+    static_configs:
+      - targets: ['notification:9106']
+
+  - job_name: settlement
+    static_configs:
+      - targets: ['settlement:9107']
+
+  - job_name: kafka
+    static_configs:
+      - targets: ['kafka:9101']
+
+  - job_name: cockroachdb
+    static_configs:
+      - targets: ['cockroachdb:8080']
+    metrics_path: /_status/vars

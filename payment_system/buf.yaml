@@ -1,0 +1,21 @@
+version: v2
+
+modules:
+  - path: proto
+
+deps:
+  - buf.build/googleapis/googleapis      # google.protobuf.Timestamp etc.
+  - buf.build/grpc-ecosystem/grpc-gateway # HTTP/JSON transcoding annotations
+
+lint:
+  use:
+    - DEFAULT
+  except:
+    - PACKAGE_VERSION_SUFFIX   # we use .v1 suffix in package names, this is intentional
+  ignore_only:
+    FIELD_LOWER_SNAKE_CASE:
+      - proto/common/money.proto
+
+breaking:
+  use:
+    - FILE
