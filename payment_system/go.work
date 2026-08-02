@@ -1,0 +1,11 @@
+go 1.22
+
+use (
+	./services/payment-orchestrator
+	./services/ledger
+	./services/account
+	./services/idempotency
+	./services/fraud/rules-engine
+	./services/notification
+	./services/settlement
+)
